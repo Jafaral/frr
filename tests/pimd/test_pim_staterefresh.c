@@ -80,6 +80,15 @@ void pim_dm_prune_iff_on_timer(struct event *t)
 {
 }
 
+bool pim_iface_grp_dm(struct pim_interface *pim_ifp, pim_addr group_addr)
+{
+	return true;
+}
+
+void pim_upstream_keep_alive_timer_refresh(struct pim_upstream *up, uint32_t time)
+{
+}
+
 int pim_msg_send(int fd, pim_addr src, pim_addr dst, uint8_t *pim_msg, int pim_msg_size,
 		 struct interface *ifp)
 {

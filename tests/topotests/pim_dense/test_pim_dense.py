@@ -13,6 +13,7 @@ import sys
 import pytest
 import json
 import functools
+import time
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
@@ -1227,6 +1228,101 @@ def test_pim_dense_state_refresh_relay(request):
     finally:
         for dut in ("r5", "r6"):
             tgen.gears[dut].vtysh_cmd("no debug pim trace")
+
+    stop_all_hosts()
+
+
+def hhmmss_to_sec(uptime):
+    """Convert an "HH:MM:SS" uptime to seconds."""
+    hours, minutes, seconds = (int(x) for x in uptime.split(":"))
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def upstream_entry(tgen, router, src, group):
+    """Return the JSON upstream object for a specific (S,G) entry."""
+    output = tgen.gears[router].vtysh_cmd(
+        "show ip pim upstream {} {} json".format(src, group), isjson=True
+    )
+    return output.get(group, {}).get(src, {})
+
+
+def check_upstream_present(tgen, router, src, group):
+    """Return None if router holds (S,G) upstream state."""
+    if upstream_entry(tgen, router, src, group):
+        return None
+    return "No upstream for ({},{}) on {}".format(src, group, router)
+
+
+def test_pim_dense_state_refresh_keeps_pruned_state(request):
+    """Verify State Refresh keeps pruned (S,G) state past the keepalive period.
+
+    With no member, r4 prunes the first flood of a new group, and r2 keeps
+    that prune alive with State Refresh.  A pruned router sees no traffic, so
+    only that State Refresh can keep its (S,G) state (RFC 3973 4.1, 4.4.1).
+    A member joining on r4 after the keepalive period must still be able to
+    Graft, and the state must then live on while r4 forwards.
+    """
+    tgen = get_topogen()
+    tc_name = request.node.name
+    write_test_header(tc_name)
+
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    group = "239.3.3.3"
+    keepalive = 210
+    margin = 40
+
+    stop_all_hosts()
+
+    step("Send dense traffic for {} with no member anywhere".format(group))
+    result = app_helper.run_traffic("h1", group, bind_intf="h1-eth0")
+    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+
+    step("Verify r4 and r2 hold (S,G) state with r4 pruned")
+    for dut in ("r2", "r4"):
+        test_func = functools.partial(check_upstream_present, tgen, dut, SRC, group)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=2)
+        assert result is None, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    result = verify_mroute_not_installed(tgen, "r4", SRC, group)
+    if result is not None:
+        result = verify_pruned_mroute_persists(tgen, "r4", SRC, group)
+    assert result is None, "r4 forwards with no member: {}".format(result)
+
+    step("Wait past the keepalive period with r4 pruned")
+    # The upstream uptime counts from its last join state change, so it is
+    # never more than the age of the (S,G).
+    uptime = hhmmss_to_sec(upstream_entry(tgen, "r4", SRC, group)["upTime"])
+    time.sleep(max(0, keepalive + margin - uptime))
+
+    for dut in ("r2", "r4"):
+        result = check_upstream_present(tgen, dut, SRC, group)
+        assert result is None, "State lost: {}".format(result)
+
+    step("Join on h4 and verify r4 Grafts and forwards")
+    result = app_helper.run_join("h4", group, join_intf="h4-eth0")
+    assert result is True, "Testcase {} : Failed Error: {}".format(tc_name, result)
+
+    for dut, iif, oil in (
+        ("r2", "r2-eth0", "r2-eth2"),
+        ("r4", "r4-eth0", "r4-eth1"),
+    ):
+        test_func = functools.partial(check_mroute_oil, tgen, dut, SRC, group, iif, oil)
+        _, result = topotest.run_and_expect(test_func, None, count=30, wait=2)
+        assert result is None, "Testcase {} : Failed Error: {}".format(tc_name, result)
+
+    step("Verify r4 keeps forwarding past another keepalive period")
+    uptime = hhmmss_to_sec(mroute_entry(tgen, "r4", SRC, group)["upTime"])
+    time.sleep(keepalive + margin)
+
+    result = check_mroute_oil(tgen, "r4", SRC, group, "r4-eth0", "r4-eth1")
+    assert result is None, "Testcase {} : Failed Error: {}".format(tc_name, result)
+    new_uptime = hhmmss_to_sec(mroute_entry(tgen, "r4", SRC, group)["upTime"])
+    assert (
+        new_uptime >= uptime + keepalive + margin
+    ), "(S,G) on r4 was re-installed: uptime {} before, {} after".format(
+        uptime, new_uptime
+    )
 
     stop_all_hosts()
 

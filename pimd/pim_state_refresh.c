@@ -148,6 +148,18 @@ int pim_staterefresh_recv(struct interface *ifp, pim_addr src_addr, uint8_t *buf
 		return 0;
 	}
 
+	/*
+	 * RFC 3973 4.1: (S,G) state is kept while any of its timers runs, and
+	 * 4.4.1: a State Refresh from RPF'(S) resets PLT(S,G) on a pruned
+	 * router.  pimd ties the (S,G) lifetime to the keepalive timer, which a
+	 * pruned router gets no traffic to restart, so push it out here.
+	 * Otherwise the state expires, the State Refresh that keeps it pruned
+	 * upstream is ignored, and a later member has nothing to Graft from.
+	 */
+	if (up->rpf.source_nexthop.interface == ifp && !pim_addr_cmp(up->rpf.rpf_addr, src_addr) &&
+	    pim_iface_grp_dm(pim_ifp, up->sg.grp))
+		pim_upstream_keep_alive_timer_refresh(up, pim_ifp->pim->keep_alive_time);
+
 	header->ttl--;
 	if (header->ttl < 1)
 		return 0;

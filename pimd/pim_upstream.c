@@ -1900,6 +1900,19 @@ void pim_upstream_keep_alive_timer_start(struct pim_upstream *up, uint32_t time)
 }
 
 /*
+ * Push out a running keepalive timer.  The KAT stays running, so nothing that
+ * depends on it (JoinDesired, MSDP) changes and nothing is re-evaluated.
+ */
+void pim_upstream_keep_alive_timer_refresh(struct pim_upstream *up, uint32_t time)
+{
+	if (!pim_upstream_is_kat_running(up))
+		return;
+
+	event_cancel(&up->t_ka_timer);
+	event_add_timer(router->master, pim_upstream_keep_alive_timer, up, time, &up->t_ka_timer);
+}
+
+/*
  * 4.2.1 Last-Hop Switchover to the SPT
  *
  *  In Sparse-Mode PIM, last-hop routers join the shared tree towards the
